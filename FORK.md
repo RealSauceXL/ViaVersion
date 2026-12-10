@@ -10,7 +10,8 @@ Rules for working in this fork:
   each version; when it does, we drop our branch and go back to upstream builds.
 - No AI attribution lines in commits: this is a fork of a third-party project.
 - Base work on `master` (it follows upstream `master`). `dev` is stale.
-- ViaBackwards is separate and isn't covered here.
+- ViaBackwards has its own fork (RealSauceXL/ViaBackwards, same branch name, see its FORK.md) for older clients on
+  newer servers. It builds against this fork through `./gradlew publishToMavenLocal`.
 - The build sets `projectVersion` to `<upstream>-mc<version>-SNAPSHOT` so our jar is easy to tell apart. The Bukkit
   plugin is `build/libs/ViaVersion-<projectVersion>.jar`, built by `./gradlew build`.
 
