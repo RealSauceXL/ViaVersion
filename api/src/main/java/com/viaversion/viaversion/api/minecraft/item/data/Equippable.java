@@ -172,6 +172,56 @@ public record Equippable(int equipmentSlot, Holder<SoundEvent> soundEvent, @Null
         }
     };
 
+    // Both sounds became optional in 26.4, they are null if absent
+    public static final Type<Equippable> TYPE26_4 = new Type<>(Equippable.class) {
+        @Override
+        public Equippable read(final ByteBuf buffer) {
+            final int equipmentSlot = Types.VAR_INT.readPrimitive(buffer);
+            final Holder<SoundEvent> soundEvent = Types.OPTIONAL_SOUND_EVENT.read(buffer);
+            final String model = Types.OPTIONAL_STRING.read(buffer);
+            final String cameraOverlay = Types.OPTIONAL_STRING.read(buffer);
+            final HolderSet allowedEntities = Types.OPTIONAL_HOLDER_SET.read(buffer);
+            final boolean dispensable = buffer.readBoolean();
+            final boolean swappable = buffer.readBoolean();
+            final boolean damageOnHurt = buffer.readBoolean();
+            final boolean equipOnInteract = buffer.readBoolean();
+            final boolean canBeSheared = buffer.readBoolean();
+            final Holder<SoundEvent> shearingSound = Types.OPTIONAL_SOUND_EVENT.read(buffer);
+            return new Equippable(equipmentSlot, soundEvent, model, cameraOverlay, allowedEntities, dispensable, swappable, damageOnHurt, equipOnInteract, canBeSheared, shearingSound);
+        }
+
+        @Override
+        public void write(final ByteBuf buffer, final Equippable value) {
+            Types.VAR_INT.writePrimitive(buffer, value.equipmentSlot());
+            Types.OPTIONAL_SOUND_EVENT.write(buffer, value.soundEvent());
+            Types.OPTIONAL_STRING.write(buffer, value.model());
+            Types.OPTIONAL_STRING.write(buffer, value.cameraOverlay());
+            Types.OPTIONAL_HOLDER_SET.write(buffer, value.allowedEntities());
+            buffer.writeBoolean(value.dispensable());
+            buffer.writeBoolean(value.swappable());
+            buffer.writeBoolean(value.damageOnHurt());
+            buffer.writeBoolean(value.equipOnInteract());
+            buffer.writeBoolean(value.canBeSheared());
+            Types.OPTIONAL_SOUND_EVENT.write(buffer, value.shearingSound());
+        }
+
+        @Override
+        public void write(final Ops ops, final Equippable value) {
+            ops.writeMap(map -> map
+                .write("slot", EnumTypes.EQUIPMENT_SLOT, value.equipmentSlot)
+                .writeOptional("equip_sound", Types.SOUND_EVENT, value.soundEvent)
+                .writeOptional("asset_id", Types.IDENTIFIER, value.model != null ? Key.of(value.model) : null)
+                .writeOptional("camera_overlay", Types.IDENTIFIER, value.cameraOverlay != null ? Key.of(value.cameraOverlay) : null)
+                .writeOptional("allowed_entities", new HolderSetType(MappingData.MappingType.ENTITY_TYPE), value.allowedEntities)
+                .writeOptional("dispensable", Types.BOOLEAN, value.dispensable, true)
+                .writeOptional("swappable", Types.BOOLEAN, value.swappable, true)
+                .writeOptional("damage_on_hurt", Types.BOOLEAN, value.damageOnHurt, true)
+                .writeOptional("equip_on_interact", Types.BOOLEAN, value.equipOnInteract, false)
+                .writeOptional("can_be_sheared", Types.BOOLEAN, value.canBeSheared, false)
+                .writeOptional("shearing_sound", Types.SOUND_EVENT, value.shearingSound));
+        }
+    };
+
     @Override
     public Equippable rewrite(final UserConnection connection, final Protocol<?, ?, ?, ?> protocol, final boolean clientbound) {
         final Holder<SoundEvent> soundEvent = SoundEvent.rewriteHolder(this.soundEvent, Rewritable.soundRewriteFunction(protocol, clientbound));
