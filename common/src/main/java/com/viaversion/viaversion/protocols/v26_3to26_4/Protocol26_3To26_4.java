@@ -76,6 +76,7 @@ import static com.viaversion.viaversion.util.ProtocolUtil.packetTypeMap;
 public final class Protocol26_3To26_4 extends AbstractProtocol<ClientboundPacket26_3, ClientboundPacket26_4, ServerboundPacket26_3, ServerboundPacket26_3> {
 
     public static final MappingData26_4 MAPPINGS = new MappingData26_4();
+    private static final byte NO_OPTIONS = 0;
     private static final byte COMPRESSION_OPTION = 2;
     private static final float CURRENT_DOWN_RADIUS = 0.6F;
     private static final float BUBBLE_COLUMN_UP_POP_CHANCE = 0;
@@ -135,22 +136,16 @@ public final class Protocol26_3To26_4 extends AbstractProtocol<ClientboundPacket
             wrapper.passthroughAll(); // Profile and session id
             final UserConnection connection = wrapper.user();
             if (!connection.getProtocolInfo().compressionEnabled()) {
-                wrapper.write(Types.BYTE, (byte) 0);
+                wrapper.write(Types.BYTE, NO_OPTIONS);
                 return;
             }
-
-            // The 26.3 server already compresses this packet; the 26.4 client reads it uncompressed and turns compression on after it.
-            // Send it raw, and get the uncompressed acknowledgement through, see CompressionHandlerProvider
-            wrapper.write(Types.BYTE, COMPRESSION_OPTION);
-            final ProtocolStorables26_4 storables = connection.storables(this);
+            // The 26.3 server already compresses this packet and expects the acknowledgement compressed, while the 26.4 client
+            // turns compression on only after both, see CompressionHandlerProvider
             final CompressionHandlerProvider provider = Via.getManager().getProviders().get(CompressionHandlerProvider.class);
-            provider.pauseCompression(connection, storables);
+            wrapper.write(Types.BYTE, provider.bridgeLoginFinished(connection) ? COMPRESSION_OPTION : NO_OPTIONS);
         });
         registerServerbound(State.LOGIN, ServerboundLoginPackets.LOGIN_ACKNOWLEDGED, wrapper -> {
-            final UserConnection connection = wrapper.user();
-            final ProtocolStorables26_4 storables = connection.storables(this);
-            final CompressionHandlerProvider provider = Via.getManager().getProviders().get(CompressionHandlerProvider.class);
-            provider.resumeCompression(connection, storables);
+            Via.getManager().getProviders().get(CompressionHandlerProvider.class).finishLoginBridge(wrapper.user());
         });
         registerServerbound(State.LOGIN, ServerboundLoginPackets.OPTIONS_APPLIED, PacketWrapper::cancel); // Never requested
     }

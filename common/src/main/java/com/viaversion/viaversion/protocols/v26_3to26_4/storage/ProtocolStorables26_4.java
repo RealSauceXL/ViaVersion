@@ -18,19 +18,16 @@
 package com.viaversion.viaversion.protocols.v26_3to26_4.storage;
 
 import com.viaversion.viaversion.connection.ProtocolStorablesBase;
-import io.netty.channel.ChannelHandler;
-import it.unimi.dsi.fastutil.ints.Int2FloatMap;
-import it.unimi.dsi.fastutil.ints.Int2FloatOpenHashMap;
-import org.checkerframework.checker.nullness.qual.Nullable;
+import it.unimi.dsi.fastutil.ints.Int2IntMap;
+import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap;
 
 public final class ProtocolStorables26_4 extends ProtocolStorablesBase {
 
-    private final Int2FloatMap headYaws = new Int2FloatOpenHashMap();
+    private final Int2IntMap headYaws = new Int2IntOpenHashMap(); // Float bits; the shaded fastutil has no float maps
     private long hashedSeed;
-    private PausedCompression pausedCompression;
 
     public ProtocolStorables26_4() {
-        headYaws.defaultReturnValue(Float.NaN);
+        headYaws.defaultReturnValue(Float.floatToRawIntBits(Float.NaN));
     }
 
     /**
@@ -47,7 +44,7 @@ public final class ProtocolStorables26_4 extends ProtocolStorablesBase {
     }
 
     public void setHeadYaw(final int entityId, final float headYaw) {
-        headYaws.put(entityId, headYaw);
+        headYaws.put(entityId, Float.floatToRawIntBits(headYaw));
     }
 
     /**
@@ -57,7 +54,7 @@ public final class ProtocolStorables26_4 extends ProtocolStorablesBase {
      * @return head yaw in degrees, or NaN
      */
     public float headYaw(final int entityId) {
-        return headYaws.get(entityId);
+        return Float.intBitsToFloat(headYaws.get(entityId));
     }
 
     public void removeHeadYaw(final int entityId) {
@@ -66,27 +63,5 @@ public final class ProtocolStorables26_4 extends ProtocolStorablesBase {
 
     public void clearHeadYaws() {
         headYaws.clear();
-    }
-
-    public @Nullable PausedCompression pausedCompression() {
-        return pausedCompression;
-    }
-
-    public void setPausedCompression(@Nullable final PausedCompression pausedCompression) {
-        this.pausedCompression = pausedCompression;
-    }
-
-    /**
-     * Compression handlers taken out of the pipeline while the login finish and acknowledgement packets pass uncompressed.
-     *
-     * @param compressor           compressor handler
-     * @param compressorName       compressor handler name
-     * @param compressorAnchor     name of the handler the compressor sat after
-     * @param decompressor         decompressor handler
-     * @param decompressorName     decompressor handler name
-     * @param decompressorAnchor   name of the handler the decompressor sat after
-     */
-    public record PausedCompression(ChannelHandler compressor, String compressorName, String compressorAnchor,
-                                    ChannelHandler decompressor, String decompressorName, String decompressorAnchor) {
     }
 }

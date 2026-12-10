@@ -20,13 +20,19 @@ package com.viaversion.viaversion.protocols.v26_3to26_4.provider;
 import com.viaversion.viaversion.api.Via;
 import com.viaversion.viaversion.api.connection.UserConnection;
 import com.viaversion.viaversion.api.platform.providers.Provider;
-import com.viaversion.viaversion.protocols.v26_3to26_4.storage.ProtocolStorables26_4;
+import com.viaversion.viaversion.api.type.Types;
+import io.netty.buffer.ByteBuf;
+import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
-import io.netty.channel.ChannelHandler;
+import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelPipeline;
+import io.netty.handler.codec.DecoderException;
+import io.netty.handler.codec.EncoderException;
+import io.netty.handler.codec.MessageToMessageDecoder;
+import io.netty.handler.codec.MessageToMessageEncoder;
 import java.util.List;
-import java.util.logging.Level;
-import org.checkerframework.checker.nullness.qual.Nullable;
+import java.util.zip.DataFormatException;
+import java.util.zip.Inflater;
 
 /**
  * Bridges the login compression handshake between 26.3 servers and 26.4 clients.
@@ -36,10 +42,15 @@ import org.checkerframework.checker.nullness.qual.Nullable;
  * threshold from that packet and turns compression on when the login finished packet says so: it reads that packet
  * uncompressed and sends its acknowledgement uncompressed, compressing everything after it.
  * <p>
- * Between the login finished packet and the acknowledgement, the server's compression handlers are therefore taken out
- * of the pipeline and put back afterwards. Platforms with different handler names override the name methods.
+ * The server's own compression handlers stay where they are (they can't be removed and added back). Instead, two
+ * short-lived handlers sit next to them: one after the compressor that turns the login finished packet back into an
+ * uncompressed frame, and one before the decompressor that marks the uncompressed acknowledgement as such (data length 0).
+ * Platforms with different handler names override the name methods.
  */
 public class CompressionHandlerProvider implements Provider {
+
+    private static final String UNCOMPRESS_LOGIN_FINISHED = "via-26_4-uncompress-login-finished";
+    private static final String MARK_LOGIN_ACK = "via-26_4-mark-login-ack";
 
     public String compressorName() {
         return "compress";
@@ -50,71 +61,97 @@ public class CompressionHandlerProvider implements Provider {
     }
 
     /**
-     * Takes the compression handlers out of the pipeline. Must be called on the channel's event loop.
+     * Makes the next frame the compressor writes (the login finished packet) go out uncompressed, and the frames read
+     * until {@link #finishLoginBridge(UserConnection)} pass the decompressor as uncompressed frames.
+     * Must be called on the channel's event loop, while the login finished packet is being written.
      *
      * @param connection user connection
-     * @param storables  protocol storables to keep the handlers in
-     * @return whether the handlers were found and removed
+     * @return whether the compression handlers were found
      */
-    public boolean pauseCompression(final UserConnection connection, final ProtocolStorables26_4 storables) {
+    public boolean bridgeLoginFinished(final UserConnection connection) {
         final Channel channel = connection.getChannel();
         if (channel == null) {
             return false;
         }
 
         final ChannelPipeline pipeline = channel.pipeline();
-        final String compressorName = compressorName();
-        final String decompressorName = decompressorName();
-        final String compressorAnchor = previousName(pipeline, compressorName);
-        final String decompressorAnchor = previousName(pipeline, decompressorName);
-        if (compressorAnchor == null || decompressorAnchor == null) {
-            Via.getPlatform().getLogger().warning("Could not find the compression handlers (" + compressorName + ", " + decompressorName
+        if (pipeline.get(compressorName()) == null || pipeline.get(decompressorName()) == null) {
+            Via.getPlatform().getLogger().warning("Could not find the compression handlers (" + compressorName() + ", " + decompressorName()
                 + ") in the pipeline " + pipeline.names() + "; the 26.4 client will likely fail to log in");
             return false;
         }
 
-        final ChannelHandler compressor = pipeline.remove(compressorName);
-        final ChannelHandler decompressor = pipeline.remove(decompressorName);
-        storables.setPausedCompression(new ProtocolStorables26_4.PausedCompression(
-            compressor, compressorName, compressorAnchor, decompressor, decompressorName, decompressorAnchor));
+        // Outbound runs from the tail to the head, so "before" the compressor means after it in the outbound direction
+        pipeline.addBefore(compressorName(), UNCOMPRESS_LOGIN_FINISHED, new UncompressOnceHandler());
+        pipeline.addBefore(decompressorName(), MARK_LOGIN_ACK, new MarkUncompressedHandler());
         return true;
     }
 
     /**
-     * Puts the compression handlers back where they were. Must be called on the channel's event loop.
+     * Stops marking read frames as uncompressed, to be called once the login acknowledgement has been read.
      *
      * @param connection user connection
-     * @param storables  protocol storables holding the handlers
      */
-    public void resumeCompression(final UserConnection connection, final ProtocolStorables26_4 storables) {
-        final ProtocolStorables26_4.PausedCompression paused = storables.pausedCompression();
-        if (paused == null) {
-            return;
-        }
-
-        storables.setPausedCompression(null);
+    public void finishLoginBridge(final UserConnection connection) {
         final Channel channel = connection.getChannel();
-        if (channel == null) {
-            return;
-        }
-
-        final ChannelPipeline pipeline = channel.pipeline();
-        try {
-            if (pipeline.get(paused.decompressorName()) == null) {
-                pipeline.addAfter(paused.decompressorAnchor(), paused.decompressorName(), paused.decompressor());
-            }
-            if (pipeline.get(paused.compressorName()) == null) {
-                pipeline.addAfter(paused.compressorAnchor(), paused.compressorName(), paused.compressor());
-            }
-        } catch (final RuntimeException e) {
-            Via.getPlatform().getLogger().log(Level.SEVERE, "Failed to restore the compression handlers in " + pipeline.names(), e);
-            channel.close();
+        if (channel != null && channel.pipeline().get(MARK_LOGIN_ACK) != null) {
+            channel.pipeline().remove(MARK_LOGIN_ACK);
         }
     }
 
-    private static @Nullable String previousName(final ChannelPipeline pipeline, final String name) {
-        final List<String> names = pipeline.names();
-        final int index = names.indexOf(name);
-        return index > 0 ? names.get(index - 1) : null;
+    /**
+     * Turns one compressed frame back into an uncompressed one, then removes itself.
+     */
+    private static final class UncompressOnceHandler extends MessageToMessageEncoder<ByteBuf> {
+
+        private UncompressOnceHandler() {
+            super(ByteBuf.class);
+        }
+
+        @Override
+        protected void encode(final ChannelHandlerContext ctx, final ByteBuf msg, final List<Object> out) {
+            ctx.pipeline().remove(this);
+
+            final int dataLength = Types.VAR_INT.readPrimitive(msg);
+            if (dataLength == 0) {
+                out.add(msg.retain());
+                return;
+            }
+
+            final byte[] compressed = new byte[msg.readableBytes()];
+            msg.readBytes(compressed);
+            final byte[] data = new byte[dataLength];
+            final Inflater inflater = new Inflater();
+            try {
+                inflater.setInput(compressed);
+                if (inflater.inflate(data) != dataLength) {
+                    throw new EncoderException("Badly compressed login finished packet");
+                }
+            } catch (final DataFormatException e) {
+                throw new EncoderException(e);
+            } finally {
+                inflater.end();
+            }
+            out.add(Unpooled.wrappedBuffer(data));
+        }
+    }
+
+    /**
+     * Prefixes read frames with a data length of 0, the compression format's marker for an uncompressed frame.
+     */
+    private static final class MarkUncompressedHandler extends MessageToMessageDecoder<ByteBuf> {
+
+        private MarkUncompressedHandler() {
+            super(ByteBuf.class);
+        }
+
+        @Override
+        protected void decode(final ChannelHandlerContext ctx, final ByteBuf msg, final List<Object> out) {
+            if (!msg.isReadable()) {
+                throw new DecoderException("Empty frame");
+            }
+            final ByteBuf marker = ctx.alloc().buffer(1).writeByte(0);
+            out.add(Unpooled.wrappedBuffer(marker, msg.retain()));
+        }
     }
 }
