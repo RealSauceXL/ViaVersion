@@ -22,6 +22,7 @@ import com.viaversion.viaversion.VelocityPlugin;
 import com.viaversion.viaversion.api.Via;
 import com.viaversion.viaversion.api.platform.ViaPlatformLoader;
 import com.viaversion.viaversion.api.platform.providers.ViaProviders;
+import com.viaversion.viaversion.protocols.v26_3to26_4.provider.CompressionHandlerProvider;
 import com.viaversion.viaversion.api.protocol.version.ProtocolVersion;
 import com.viaversion.viaversion.api.protocol.version.VersionProvider;
 import com.viaversion.viaversion.protocols.v1_8to1_9.provider.BossBarProvider;
@@ -45,6 +46,17 @@ public class VelocityViaLoader implements ViaPlatformLoader {
         }
 
         providers.use(VersionProvider.class, new VelocityVersionProvider());
+        providers.use(CompressionHandlerProvider.class, new CompressionHandlerProvider() {
+            @Override
+            public String compressorName() {
+                return "compression-encoder";
+            }
+
+            @Override
+            public String decompressorName() {
+                return "compression-decoder";
+            }
+        });
         // We probably don't need a EntityIdProvider because velocity sends a Join packet on server change
         // We don't need main hand patch because Join Game packet makes client send hand data again
 
